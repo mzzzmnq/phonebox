@@ -488,8 +488,8 @@ public sealed class LanConfig
 
 public sealed class UpdateConfig
 {
-    /// <summary>Install new GitHub releases automatically (phone app over USB, agent in place).</summary>
-    public bool Auto { get; set; } = true;
+    // Keep the key for older settings files. A copied config cannot enable automatic installation.
+    public bool Auto => false;
     public string Repo { get; set; } = "ersinkoc/phonebox";
 }
 

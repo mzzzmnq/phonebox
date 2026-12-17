@@ -566,13 +566,5 @@ function Install-PhoneBox {
     }
 }
 
-# Everything runs from here, so a download cut off half way cannot run half a script.
-try {
-    Install-PhoneBox
-    $global:LASTEXITCODE = 0   # optional native checks (gh, winget) may have left a non-zero code; setup succeeded
-} catch {
-    Write-Host ''
-    Write-Host "Setup stopped: $($_.Exception.Message)" -ForegroundColor Red
-    Write-Host "Help: https://github.com/$Repo#quick-start  -  issues: https://github.com/$Repo/issues" -ForegroundColor Red
-    if (-not (Test-Interactive)) { throw }   # unattended runs must fail visibly
-}
+# The upstream installer replaces both halves with public releases.
+throw 'Pinned branch: use .\stable\Install.ps1 instead. See stable/README.md.'

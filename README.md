@@ -1,3 +1,6 @@
+> **固定版 · Windows 0.10.20 + Android 0.11.6**
+> [另一台主机的安装和回退说明](stable/README.md) · 此分支关闭应用更新和首页更新提示。下方上游安装命令会获取其他版本，请使用 `stable/Install.ps1`。
+
 <p align="center"><img src="agent/PhoneBox.Agent/phonebox.ico" width="72" alt="PhoneBox icon"></p>
 
 <h1 align="center">PhoneBox</h1>

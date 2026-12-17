@@ -49,7 +49,7 @@ public static class MenuBarHost
         var host = app.RunAsync();
         try
         {
-            MacMenuBar.Run(MacMenuBar.Entries(app.Services.GetRequiredService<AdbReverse>(), app.Services.GetRequiredService<UpdateService>(),
+            MacMenuBar.Run(MacMenuBar.Entries(app.Services.GetRequiredService<AdbReverse>(),
                 app.Lifetime, endpoint.SettingsUrl, configDir), () => host.IsCompleted, app.Lifetime.ApplicationStopping, app.Lifetime.StopApplication,
                 () => MacMenuBar.OpenUrl(endpoint.SettingsUrl), app.Logger);
         }

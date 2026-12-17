@@ -256,7 +256,7 @@ internal static class MacMenuBar
     };
 
     /// <summary>The menu: what the agent is doing, and what the user can ask of it.</summary>
-    internal static MenuEntry[] Entries(AdbReverse adb, UpdateService updates, IHostApplicationLifetime life, string settingsUrl, string configDir)
+    internal static MenuEntry[] Entries(AdbReverse adb, IHostApplicationLifetime life, string settingsUrl, string configDir)
     {
         static void Open(string target) => OpenUrl(target);
         var app = UpdateService.BundleDir(AppContext.BaseDirectory);
@@ -267,9 +267,6 @@ internal static class MacMenuBar
             MenuEntry.Separator,
             new("Open Settings", () => Open(settingsUrl), Key: ","),
             MenuEntry.Separator,
-            new("Install update", () => _ = updates.ApplyAsync(), DynamicTitle: () => "Install update " + updates.Status().Latest,
-                Visible: () => updates.Status() is { AgentUpdate: true } or { AppUpdate: true }),
-            new("Check for Updates", () => _ = updates.CheckAsync()),
             new("Restart Agent", () => { AppRestart.Requested = true; life.StopApplication(); }),
             MenuEntry.Separator,
             new("Show Log", () => Open(AppPaths.LogPath)),
