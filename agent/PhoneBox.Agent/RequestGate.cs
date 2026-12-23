@@ -60,9 +60,14 @@ internal sealed class RequestGate(int localPort, string[] sameOrigins, UsbLink u
         return false;
     }
 
+    private const string PhoneItem = "PhoneBox.FromPhone";
+    // Set only after the existing USB/Wi-Fi key checks pass; a local header can never set this.
+    public static bool FromPhone(HttpContext ctx) => ctx.Items.TryGetValue(PhoneItem, out var v) && v is true;
+
     public async Task InvokeAsync(HttpContext ctx, Func<Task> next)
     {
         var origin = ctx.Request.Headers.Origin.ToString();
+        var fromPhone = false;
         if (ctx.Connection.LocalPort == usb.Port && ctx.Request.IsHttps)
         {
             // the phone over USB: only with its app's key, and only the paths the phone uses
@@ -72,6 +77,7 @@ internal sealed class RequestGate(int localPort, string[] sameOrigins, UsbLink u
                 ctx.Response.StatusCode = access == UsbLink.Access.Unauthorized ? StatusCodes.Status401Unauthorized : StatusCodes.Status403Forbidden;
                 return;
             }
+            fromPhone = true;
         }
         else if (lanPort is { } wifi && ctx.Connection.LocalPort == wifi && ctx.Request.IsHttps)
         {
@@ -94,6 +100,7 @@ internal sealed class RequestGate(int localPort, string[] sameOrigins, UsbLink u
                 await next();
                 return;
             }
+            fromPhone = access == Lan.LanAccess.Phone;
         }
         else
         {
@@ -108,7 +115,8 @@ internal sealed class RequestGate(int localPort, string[] sameOrigins, UsbLink u
         }
         // any request from the app shows the phone is there, not only a state poll: an app on the live stream polls
         // nothing, and a stream that is not yet (or no longer) open must not hide the phone from a permission prompt (#497)
-        if (ctx.Request.Headers.ContainsKey("X-PhoneBox-App"))
+        if (fromPhone) ctx.Items[PhoneItem] = true;
+        if (fromPhone && ctx.Request.Headers.ContainsKey("X-PhoneBox-App"))
             Interlocked.Exchange(ref ApprovalStore.PhoneLastSeen, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         if (ctx.Request.Headers.TryGetValue("X-PhoneBox-Device", out var device))
         {
@@ -119,7 +127,7 @@ internal sealed class RequestGate(int localPort, string[] sameOrigins, UsbLink u
         }
         // Only Android app versions are compared against the APK release in UpdateService.Status(): the iOS app has its
         // own version (e.g. 0.1.0), and storing it here would show false update prompts and reinstall the Android APK (#604).
-        if (!IsIosApp(ctx.Request.Headers) && ctx.Request.Headers.TryGetValue("X-PhoneBox-App", out var appVersion) && appVersion.ToString().Length is > 0 and < 32)
+        if (fromPhone && !IsIosApp(ctx.Request.Headers) && ctx.Request.Headers.TryGetValue("X-PhoneBox-App", out var appVersion) && appVersion.ToString().Length is > 0 and < 32)
             UpdateService.AppVersion = appVersion.ToString();
         ctx.Response.Headers.CacheControl = "no-store";
         // only the panel may be framed, and only by the settings page itself (the live preview)

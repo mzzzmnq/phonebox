@@ -49,3 +49,9 @@ CPU 为有效核心时钟均值，GPU 为主显卡核心时钟。备份在当前
 - `Invoke-RestMethod http://127.0.0.1:8765/api/update` 应返回 pinned 为 true、auto 为 false，status 内无 latest 或 lastCheck。首页不应再显示可用版本。
 - `python stable/verify.py "固定版程序的完整路径"` 可独立验证强制旧配置、各更新入口、启动 24 秒后的状态、轮询及实时流。单元测试可在 .NET 10 下执行 `dotnet test agent/PhoneBox.Agent.Tests --filter FullyQualifiedName~FixedReleaseTests`。
 - 切换失败时脚本尝试恢复原程序和快捷方式。手动回退前先断开平板 USB，退出固定版。在 `%APPDATA%\PhoneBox\before-fixed-时间戳` 查看 previous.txt 记录的旧路径。将 Desktop.lnk、Startup.lnk、Programs.lnk 中存在的文件分别放回桌面、启动目录和开始菜单程序目录，文件名恢复为 PhoneBox.lnk。仅需恢复旧配置时再还原 config.json，避免丢失后续设置。旧版可再次更新平板，连接 USB 前请检查设置。
+
+### Fixed.2 安全修补（2026-12-23）
+
+本次保持电脑端 0.10.20 和原固定 APK（0.11.6），仅回移 [GHSA-wfq2-6pcj-grmg](https://github.com/ersinkoc/phonebox/security/advisories/GHSA-wfq2-6pcj-grmg) 对应的上游 0.11.8 修复（上游提交 `989be18f`）。Windows/Linux 本地监听器检查发起连接的账户，权限确认与手机状态只接受通过 USB 或配对 Wi-Fi 密钥校验的请求。不改变已有配对或更新策略。该版本不是完整 0.11.8：其他安全公告（例如初次接入 USB 手机的信任管理）未合并，手机 APK 也未升级。实际使用前应仅连接可信设备；如需完整安全更新，须另行评估 0.11.8 或更新版本的兼容性。
+
+测试：`dotnet test agent/PhoneBox.Agent.Tests --filter "FullyQualifiedName~LocalPeerTests|FullyQualifiedName~PhonePresenceGateTests|FullyQualifiedName~FixedReleaseTests"`，以及 `stable/verify.py` 在独立端口与临时配置上验证固定功能。

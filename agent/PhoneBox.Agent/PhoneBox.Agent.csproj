@@ -14,7 +14,7 @@
     <Company>PhoneBox</Company>
     <Description>PhoneBox desktop agent: feeds the PhoneBox Android desk panel over USB or Wi-Fi.</Description>
     <Version>0.10.20</Version>
-    <InformationalVersion>0.10.20+fixed.1</InformationalVersion>
+    <InformationalVersion>0.10.20+fixed.2</InformationalVersion>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <!-- a background app on a desktop: the Web SDK's server GC keeps a heap per core, gigabytes on a 10-core Mac (#1048) -->
     <ServerGarbageCollection>false</ServerGarbageCollection>

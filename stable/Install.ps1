@@ -49,7 +49,7 @@ try {
     $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
     if ((& $dotnet --version) -notlike '10.*') { throw 'Run with -DownloadSdk to obtain the .NET 10 SDK.' }
     & $dotnet publish (Join-Path $root 'agent\PhoneBox.Agent\PhoneBox.Agent.csproj') -c Release -f net10.0-windows10.0.19041.0 -r win-x64 --self-contained true -p:PublishSingleFile=true -o $out
-    if ($LASTEXITCODE -ne 0 -or (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion -notlike '0.10.20+fixed.1*') {
+    if ($LASTEXITCODE -ne 0 -or (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion -notlike '0.10.20+fixed.2*') {
         throw 'Fixed build not produced.'
     }
 } finally {

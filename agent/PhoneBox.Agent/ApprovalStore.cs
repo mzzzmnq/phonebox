@@ -194,3 +194,12 @@ public sealed class ApprovalStore(PushStore events, ILogger<ApprovalStore> log)
 
     public static string NewId() => Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(6)).ToLowerInvariant();
 }
+
+/// <summary>Backport of the 0.11.8 approval boundary; this older agent has only USB and paired Wi-Fi phone authentication.</summary>
+internal static class ApprovalApi
+{
+    public static void Map(IEndpointRouteBuilder app) =>
+        app.MapPost("/api/approvals/{id}", (string id, string decision, string? value, HttpContext ctx, ApprovalStore a) =>
+            !RequestGate.FromPhone(ctx) ? Results.StatusCode(StatusCodes.Status403Forbidden)
+            : a.Decide(id, decision, value) ? Results.Ok() : Results.NotFound());
+}
