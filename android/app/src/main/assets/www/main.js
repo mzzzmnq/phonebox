@@ -3883,6 +3883,22 @@ let wallpaperRev = null;   // the revision drawn
 let wallpaperWant = null;  // the revision being loaded
 let wallpaperRetry = 0, wallpaperWait = 0;
 
+// The tablet's local MP4 is the video rendition of this desktop picture. Keep the regular
+// wallpaper path for other hosts, new pictures, the desktop preview and player failures.
+const motionRevision = '699299829804828391';
+let motionReady = window.__phoneBoxVideoReady === true;
+let waitForFirstFrame = Boolean(bridge) && !PREVIEW && !motionReady;
+window.phoneBoxVideoReady = (ready) => {
+  motionReady = ready === true;
+  waitForFirstFrame = false;
+  applyWallpaper(cfg.display?.wallpaper);
+};
+if (waitForFirstFrame) setTimeout(() => {
+  if (!waitForFirstFrame) return;
+  waitForFirstFrame = false;
+  applyWallpaper(cfg.display?.wallpaper);
+}, 3500);
+
 // The picture is loaded first and drawn only once it arrived. A load that fails (the phone started before its Wi-Fi
 // reached the computer) is tried again, later each time, instead of leaving the panel black until the picture
 // changes: the config the panel starts from is the same one, so nothing else would ask again (#1266).
@@ -3910,6 +3926,8 @@ function loadWallpaper(rev) {
 }
 function applyWallpaper(w = {}) {
   const rev = cfg.wallpaperRev ?? null;
+  const localVideo = !PREVIEW && String(rev) === motionRevision;
+  document.documentElement.classList.toggle('motion-wallpaper', localVideo && motionReady);
   let el = document.getElementById('wallpaper');
   document.body.classList.toggle('has-wallpaper', rev != null);
   if (rev == null) { el?.remove(); wallpaperRev = wallpaperWant = null; clearTimeout(wallpaperRetry); wallpaperWait = 0; return; }
@@ -3922,6 +3940,14 @@ function applyWallpaper(w = {}) {
   const num = (v, def, max) => (Number.isFinite(+v) && v !== null && v !== '' ? Math.min(max, Math.max(0, +v)) : def);
   el.style.setProperty('--wp-dim', String(num(w.dim, 45, 90) / 100));
   el.style.setProperty('--wp-blur', `${num(w.blur, 0, 20)}px`);
+  if (localVideo && (motionReady || waitForFirstFrame)) {
+    // Do not load and decode the AVIF behind the native surface. Keep the same dim layer.
+    clearTimeout(wallpaperRetry);
+    wallpaperRev = wallpaperWant = null;
+    wallpaperWait = 0;
+    el.style.backgroundImage = 'none';
+    return;
+  }
   if (rev === wallpaperRev) {
     // back to the picture on screen while another was loading: that load is no longer wanted
     if (wallpaperWant != null) { wallpaperWant = null; clearTimeout(wallpaperRetry); wallpaperWait = 0; }

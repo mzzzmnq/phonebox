@@ -8,7 +8,7 @@ import tempfile
 import time
 from pathlib import Path
 
-def verify(exe):
+def verify(exe, motion=False):
     with tempfile.TemporaryDirectory() as tmp:
         config = Path(tmp) / "test.json"
         config.write_text(json.dumps({
@@ -20,7 +20,7 @@ def verify(exe):
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
 
-        def api(route, method="GET", status=200, headers=None):
+        def api(route, method="GET", status=200, headers=None, binary=False):
             client = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
             try:
                 client.request(method, "/api/" + route, headers=headers or {})
@@ -29,6 +29,8 @@ def verify(exe):
                     raise RuntimeError((route, r.status, status))
                 if status != 200:
                     return
+                if binary:
+                    return r.getheader("Content-Type"), r.read()
                 if route == "stream":
                     for _ in range(50):
                         line = r.readline()
@@ -58,6 +60,22 @@ def verify(exe):
                 raise RuntimeError("Expected an isolated fixed build")
             if api("settings")["updates"]["auto"] is not False:
                 raise RuntimeError("Legacy setting enabled updates")
+            if motion:
+                headers = {"X-PhoneBox-App": "0.10.20"}
+                view = api("config", headers=headers)["config"]
+                if view.get("wallpaperRev") != "699299829804828391":
+                    raise RuntimeError("Missing tablet video revision")
+                if view["display"]["wallpaper"]["dim"] != 23 or view["pages"][0]["widgets"][0]["appearance"]["widgetFill"] != 20:
+                    raise RuntimeError("Motion style was not applied")
+                for other in ({}, {"X-PhoneBox-App": "0.11.6"}):
+                    if api("config", headers=other)["config"].get("wallpaperRev") is not None:
+                        raise RuntimeError("Another panel was changed")
+                fallback = "wallpaper?v=" + view["wallpaperRev"]
+                mime, content = api(fallback, headers=headers, binary=True)
+                if mime != "image/gif" or not content.startswith(b"GIF89a"):
+                    raise RuntimeError("Missing fallback for a tablet without a local movie")
+                api(fallback, headers={}, status=404)
+                print("PASS: Motion client, local video, layout, ordinary client and fallback")
             for route in ["phone/install", "update/check", "update/apply"]:
                 api(route, "POST", 403)
             api("update/changelog", status=403)
@@ -79,4 +97,4 @@ def verify(exe):
             proc.wait(timeout=10)
 
 if __name__ == "__main__":
-    verify(Path(sys.argv[1]).resolve(strict=True))
+    verify(Path(sys.argv[1]).resolve(strict=True), motion="--motion" in sys.argv[2:])

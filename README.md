@@ -1,5 +1,8 @@
-> **固定版 · Windows 0.10.20 + Android 0.11.6**
-> [另一台主机的安装和回退说明](stable/README.md) · 此分支关闭应用更新和首页更新提示。下方上游安装命令会获取其他版本，请使用 `stable/Install.ps1`。
+> **PhoneBox Motion · 一台平板连接多台 Windows 电脑**
+>
+> 在 Windows x64 笔记本上下载并解压[这个分支](https://github.com/mzzzmnq/phonebox/archive/refs/heads/codex/phonebox-motion.zip)，双击根目录的 **Install-Motion.cmd**。平板保留已装的 **PhoneBox Motion**，用它扫描笔记本的配对码。详见[安装、切换电脑与回退](stable/MOTION.md)。
+>
+> 本分支基于个人固定版，关闭自动更新。下面是上游项目的原始说明。上游安装命令会安装其他版本。
 
 <p align="center"><img src="agent/PhoneBox.Agent/phonebox.ico" width="72" alt="PhoneBox icon"></p>
 

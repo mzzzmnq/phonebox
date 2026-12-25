@@ -5,7 +5,9 @@ param(
     [string]$DownloadDir = 'E:\download',
     [switch]$DownloadSdk,
     [switch]$Activate,
-    [switch]$Verify
+    [switch]$Verify,
+    [switch]$Motion,
+    [switch]$PassThru
 )
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT' -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {
@@ -35,7 +37,8 @@ if (!(Test-Path -LiteralPath $dotnet)) {
 }
 $build = Join-Path $DownloadDir 'phonebox-build'
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-$out = Join-Path $DownloadDir "PhoneBox-fixed-0.10.20-$stamp"
+$edition = if ($Motion) { 'Motion' } else { 'fixed' }
+$out = Join-Path $DownloadDir "PhoneBox-$edition-0.10.20-$stamp"
 if (Test-Path -LiteralPath $out) { throw 'Build directory exists.' }
 $exe = Join-Path $out 'PhoneBoxAgent.exe'
 # Scope build environment to the compiler. Do not give the Agent a different user profile.
@@ -48,18 +51,23 @@ try {
     $env:NUGET_PACKAGES = Join-Path $build 'nuget'
     $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
     if ((& $dotnet --version) -notlike '10.*') { throw 'Run with -DownloadSdk to obtain the .NET 10 SDK.' }
-    & $dotnet publish (Join-Path $root 'agent\PhoneBox.Agent\PhoneBox.Agent.csproj') -c Release -f net10.0-windows10.0.19041.0 -r win-x64 --self-contained true -p:PublishSingleFile=true -o $out
+    $motionBuild = if ($Motion) { 'true' } else { 'false' }
+    & $dotnet publish (Join-Path $root 'agent\PhoneBox.Agent\PhoneBox.Agent.csproj') -c Release -f net10.0-windows10.0.19041.0 -r win-x64 --self-contained true -p:PublishSingleFile=true "-p:PhoneBoxMotion=$motionBuild" -o $out
     if ($LASTEXITCODE -ne 0 -or (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion -notlike '0.10.20+fixed.2*') {
         throw 'Fixed build not produced.'
     }
+    if ($Motion -and (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion -notlike '0.10.20+fixed.2.motion*') { throw 'Missing Motion support.' }
 } finally {
     foreach ($key in $vars) { [Environment]::SetEnvironmentVariable($key, $before[$key]) }
 }
 Write-Output "Published $exe"
 if ($Verify) {
-    & python (Join-Path $PSScriptRoot 'verify.py') $exe
+    $verifyArgs = @($exe)
+    if ($Motion) { $verifyArgs += '--motion' }
+    & python (Join-Path $PSScriptRoot 'verify.py') @verifyArgs
     if ($LASTEXITCODE -ne 0) { throw 'Verification failed. The old Agent is unchanged.' }
 }
+if ($PassThru) { Get-Item -LiteralPath $exe }
 if (!$Activate) { return }
 
 # Replace the running default-profile Agent only. Keep older binaries for rollback.

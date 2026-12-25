@@ -145,15 +145,15 @@ public sealed class AgentConfig
     /// <paramref name="wallpaperRev"/>; asked only for a page whose photo background uses its own picture.</param>
     public object ToPublic(string? deviceId = null, Func<Shortcut, (long? Rev, bool Upload)>? shortcutIcon = null,
         long? wallpaperRev = null, bool standbyForPhone = false, bool? bridgeExists = null,
-        Func<string, long?>? pagePicture = null, Func<string, long?>? soundRev = null) => new
+        Func<string, long?>? pagePicture = null, Func<string, long?>? soundRev = null, bool motion = false) => new
     {
         weather = Weather,
         codexBar = CodexBar,
         night = Night,
-        display = Display.ForPhone(standbyForPhone && DeviceSerial is { Length: > 0 } serial && UsesUsbDevice(serial), PhoneFor(deviceId)),
+        display = Display.ForPhone(standbyForPhone && DeviceSerial is { Length: > 0 } serial && UsesUsbDevice(serial), PhoneFor(deviceId), motion),
         // this device's own home page (Settings › Phones), when it has one among the pages it shows
         homePage = HomePageFor(deviceId),
-        wallpaperRev = wallpaperRev?.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        wallpaperRev = (motion ? MotionPanel.Revision : wallpaperRev)?.ToString(System.Globalization.CultureInfo.InvariantCulture),
         soundRevs = soundRev is null ? null : new
         {
             finish = soundRev("finish")?.ToString(System.Globalization.CultureInfo.InvariantCulture),
@@ -168,7 +168,9 @@ public sealed class AgentConfig
                 ? pictureRev.ToString(System.Globalization.CultureInfo.InvariantCulture) : null,
             widgets = (p.Widgets ?? []).Select(w => new
             {
-                w.Id, w.Type, w.X, w.Y, w.W, w.H, w.Appearance, w.Upright, w.LandscapeHidden,
+                w.Id, w.Type, w.X, w.Y, w.W, w.H,
+                Appearance = motion && p.Id == "home" ? MotionPanel.Card(w) : w.Appearance,
+                w.Upright, w.LandscapeHidden,
                 // command widgets: only what the panel shows; the scripts (command, commandUnix, …) stay on this computer
                 options = StackWidgets.PublicOptions(w),
             }),
@@ -382,13 +384,14 @@ public sealed class DisplayConfig
     /// are applied here as well so mixed setups (for example an OLED phone and an LCD tablet) can differ without
     /// changing the saved global values.
     /// </summary>
-    public DisplayConfig ForPhone(bool standbyForPhone, PhoneConfig? phone = null)
+    public DisplayConfig ForPhone(bool standbyForPhone, PhoneConfig? phone = null, bool motion = false)
     {
         var clearStandby = Standby != "off" && !standbyForPhone;
         var overrideIdleDim = phone?.IdleDimMin is { } dim && dim != IdleDimMin;
         var overridePixelShift = phone?.PixelShift is { } shift && shift != PixelShift;
-        if (!clearStandby && !overrideIdleDim && !overridePixelShift) return this;
+        if (!motion && !clearStandby && !overrideIdleDim && !overridePixelShift) return this;
         var copy = (DisplayConfig)MemberwiseClone();
+        if (motion) MotionPanel.Style(copy);
         if (clearStandby) copy.Standby = "off";
         if (phone?.IdleDimMin is { } d) copy.IdleDimMin = d;
         if (phone?.PixelShift is { } s) copy.PixelShift = s;

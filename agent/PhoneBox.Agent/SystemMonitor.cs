@@ -63,6 +63,16 @@ public sealed partial class SystemMonitor(ILogger<SystemMonitor> log, ConfigStor
     internal void PublishSample(PcSnapshot sample) =>
         _snap = sample with { Seq = ++_seq, RunId = _runId };
 
+    // The panel stream publishes on whole seconds. Sample 250 ms beforehand, leaving time
+    // for collection and the 100 ms frame cache. Recompute the phase after each sample so
+    // work and timer jitter don't accumulate until the stream repeats an old snapshot.
+    // After a stall or clock jump, skip catch-up bursts and keep a useful rate window.
+    internal static int SampleDelayMs(int millisecond)
+    {
+        int delay = 750 - millisecond;
+        return delay < 500 ? delay + 1000 : delay;
+    }
+
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
         _ = Task.Run(() => GpuLoop(ct), ct);
@@ -75,7 +85,7 @@ public sealed partial class SystemMonitor(ILogger<SystemMonitor> log, ConfigStor
 
         while (!ct.IsCancellationRequested)
         {
-            await Task.Delay(1000, ct);
+            await Task.Delay(SampleDelayMs(DateTime.UtcNow.Millisecond), ct);
 
             var (idle1, total1) = CpuTimes();
             var total = total1 - total0;

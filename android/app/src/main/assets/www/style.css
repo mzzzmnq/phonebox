@@ -80,6 +80,10 @@ body::before {
 #wallpaper::after { content: ""; position: absolute; inset: 0; background: rgba(0, 0, 0, var(--wp-dim, .45)); }
 /* the ambient glow would sit under the picture: the album-art tint is not drawn while there is a wallpaper */
 body.has-wallpaper::before { display: none; }
+/* Android MediaPlayer presents the moving image below the WebView. Only the dim mask
+   and actual cards are composited here. A missing video keeps the standard background. */
+html.motion-wallpaper, html.motion-wallpaper body { background: transparent !important; }
+html.motion-wallpaper #wallpaper { filter: none; background: none; }
 
 /* a page's photo background (Settings › Pages): one dimmed picture from the Photo frame's folder behind a page's
    widgets; the two layers crossfade like the Photo frame widget, and the grid paints above them */

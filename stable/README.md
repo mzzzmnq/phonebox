@@ -1,5 +1,7 @@
 # PhoneBox 固定版
 
+> 当前分支使用独立的 PhoneBox Motion 客户端。第二台电脑请按 [Motion 说明](MOTION.md) 操作。以下是固定版基线的说明。
+
 本分支 `codex/phonebox-stable` 供两台 Windows x64 电脑共用一台平板。电脑端基于 [0.10.20](https://github.com/ersinkoc/phonebox/tree/v0.10.20)，平板继续用[官方签名 0.11.6](https://github.com/ersinkoc/phonebox/releases/tag/v0.11.6)。仓库里的 Android 源码随电脑端基线保留，不能用调试签名覆盖平板。无需卸载、清数据或复制配对密钥。
 
 电脑端不启动在线更新服务。配置即使写着 `updates.auto=true`，运行时仍为关闭。检查、更新、变更日志和 USB 安装接口返回 403，平板取 APK 的接口返回 404。轮询和实时流均发送 `update: null`，首页仍保留电量、连接和其他信息。新设备可通过配对页的静态二维码手动下载固定 APK。以后要获取安全修复，需主动评估和重新构建。这个版本不能保证消除平板系统或显示驱动故障。

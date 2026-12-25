@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.HttpResults;
 using PhoneBox.Agent;
 using Xunit;
 
@@ -32,6 +33,41 @@ public sealed class WallpaperTests : IDisposable
         Assert.Equal("image/png", store.Read()!.Value.ContentType);
         Assert.NotEqual(first, store.Revision());
         Assert.False(File.Exists(Path.Combine(_dir, "wallpaper.jpg"))); // the other format went
+    }
+
+    [Fact]
+    public void LocalAvifStreamsOnlyAsGlobalWallpaperAndCanBeReplacedOrRemoved()
+    {
+        var store = new WallpaperStore(_dir);
+        var path = Path.Combine(_dir, "wallpaper.avif");
+        var bytes = new byte[WallpaperStore.MaxBytes + 1];
+        "ftypavis"u8.CopyTo(bytes.AsSpan(4));
+        Assert.Null(store.Save(Png));
+        File.WriteAllBytes(path, bytes);
+        var rev = WallpaperStore.ContentRevision(bytes);
+        Assert.Equal(rev, store.Revision());
+        Assert.Null(new WallpaperStore(_dir, "wallpaper", "page picture").OpenAvif());
+        Assert.NotNull(store.Save(bytes[..32])); // AVIF remains local only
+        var cfg = new ConfigStore(Path.Combine(_dir, "config.json"));
+        foreach (var match in new[] { true, false })
+        {
+            var res = new DefaultHttpContext().Response;
+            var v = match ? rev.ToString(System.Globalization.CultureInfo.InvariantCulture) : "other";
+            var file = Assert.IsType<FileStreamHttpResult>(Program.WallpaperFile(store, new PagePictures(_dir), cfg, res, v, null));
+            using var stream = file.FileStream;
+            Assert.IsType<FileStream>(stream);
+            Assert.Equal(0, stream.Position);
+            Assert.Equal(bytes.Length, stream.Length);
+            Assert.Equal("image/avif", file.ContentType);
+            Assert.Equal("nosniff", res.Headers.XContentTypeOptions.ToString());
+            Assert.Equal(match ? "private, max-age=31536000, immutable" : "no-store", res.Headers.CacheControl.ToString());
+        }
+        Assert.Null(store.Save(Jpeg));
+        Assert.False(File.Exists(path));
+        File.WriteAllBytes(path, bytes);
+        Assert.Null(store.Remove());
+        Assert.Null(store.Revision());
+        Assert.False(File.Exists(path));
     }
 
     [Fact]

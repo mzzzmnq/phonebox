@@ -8,7 +8,7 @@ namespace PhoneBox.Agent;
 /// the phone may keep it as long as it likes and loads it again only when it changes. <see cref="PagePictures"/> keeps
 /// one per page the same way, under another folder and named after the page.
 /// </summary>
-public sealed class WallpaperStore(string? dir = null, string name = "wallpaper", string noun = "wallpaper")
+public sealed class WallpaperStore(string? dir = null, string? name = null, string noun = "wallpaper")
 {
     /// <summary>4 MB: a phone decodes the whole picture into memory, and the app fetches it again on each panel
     /// reload, so a smaller picture (a phone screen needs no more than about 2400 px) is kinder to both.</summary>
@@ -26,7 +26,37 @@ public sealed class WallpaperStore(string? dir = null, string name = "wallpaper"
     // the content revision of the file it was computed from: a file replaced or deleted by hand gets a new one
     private (string Path, long Length, DateTime Written, long Revision)? _revision;
 
-    private string PathFor(string ext) => Path.Combine(_dir, name + ext);
+    private string PathFor(string ext) => Path.Combine(_dir, (name ?? "wallpaper") + ext);
+
+    // Only the global wallpaper accepts a locally installed AVIF. Keep HTTP uploads and page pictures unchanged.
+    private IEnumerable<string> StoredExtensions => name is null
+        ? ExtensionByContentType.Values.Prepend(".avif") : ExtensionByContentType.Values;
+
+    private static FileStream OpenPicture(string path) => new(path, FileMode.Open, FileAccess.Read,
+        FileShare.Read | FileShare.Delete, 65536, FileOptions.SequentialScan | FileOptions.Asynchronous);
+
+    // Hash the same handle the response will stream, even if the picture is replaced during the request.
+    internal (FileStream Stream, long Revision)? OpenAvif()
+    {
+        lock (_gate)
+        {
+            var path = PathFor(".avif");
+            if (name is not null || !File.Exists(path)) return null;
+            FileStream? file = null;
+            try
+            {
+                file = OpenPicture(path);
+                var revision = BitConverter.ToInt64(SHA256.HashData(file));
+                file.Position = 0;
+                return (file, revision);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                file?.Dispose();
+                return null;
+            }
+        }
+    }
 
     /// <summary>A value that changes with the picture, or null when there is none. Hashed again only when the file
     /// changed (size or time); a file deleted by hand is noticed at once, and a failed read is not remembered.</summary>
@@ -40,7 +70,8 @@ public sealed class WallpaperStore(string? dir = null, string name = "wallpaper"
                 var info = new FileInfo(file);
                 if (_revision is { } r && r.Path == file && r.Length == info.Length && r.Written == info.LastWriteTimeUtc)
                     return r.Revision;
-                var rev = ContentRevision(File.ReadAllBytes(file));
+                using var stream = OpenPicture(file);
+                var rev = BitConverter.ToInt64(SHA256.HashData(stream));
                 _revision = (file, info.Length, info.LastWriteTimeUtc, rev);
                 return rev;
             }
@@ -48,8 +79,8 @@ public sealed class WallpaperStore(string? dir = null, string name = "wallpaper"
         }
     }
 
-    /// <summary>The wallpaper file, in the order Read looks for it, or null.</summary>
-    private string? Current() => ExtensionByContentType.Values.Select(PathFor).FirstOrDefault(File.Exists);
+    /// <summary>The preferred local AVIF or an uploaded picture, if present.</summary>
+    private string? Current() => StoredExtensions.Select(PathFor).FirstOrDefault(File.Exists);
 
     internal static long ContentRevision(byte[] bytes) => BitConverter.ToInt64(SHA256.HashData(bytes));
 
@@ -110,7 +141,7 @@ public sealed class WallpaperStore(string? dir = null, string name = "wallpaper"
             }
             RemoveLocked(exceptExtension: ext);
             _revision = null; // hashed again: a same-sized picture can land on the same file time on Windows
-            if (ExtensionByContentType.Values.Any(other => other != ext && File.Exists(PathFor(other))))
+            if (StoredExtensions.Any(other => other != ext && File.Exists(PathFor(other))))
             {
                 // Read looks in a fixed order: an old file that could not be deleted would still be served
                 try { File.Delete(target); } catch { }
@@ -133,7 +164,7 @@ public sealed class WallpaperStore(string? dir = null, string name = "wallpaper"
 
     private void RemoveLocked(string? exceptExtension = null)
     {
-        foreach (var ext in ExtensionByContentType.Values)
+        foreach (var ext in StoredExtensions)
         {
             if (ext == exceptExtension) continue;
             try { File.Delete(PathFor(ext)); } catch { }

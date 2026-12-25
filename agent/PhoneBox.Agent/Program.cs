@@ -1393,7 +1393,8 @@ app.MapGet("/api/config", (ConfigStore cfg, HttpRequest req, ShortcutIconUploads
         version = cfg.Version.ToString(),
         config = settings.ToPublic(req.Headers["X-PhoneBox-Device"].ToString(),
             s => icons.Revision(s.Id) is { } up ? (up, true) : (ShortcutIcons.Revision(s), false), wallpaper.Revision(), standby,
-            pagePicture: pagePictures.Revision, soundRev: sounds.Revision)
+            pagePicture: pagePictures.Revision, soundRev: sounds.Revision,
+            motion: MotionPanel.AppliesTo(req.Headers["X-PhoneBox-App"].ToString()))
     });
 });
 
@@ -1811,14 +1812,33 @@ public partial class Program
     internal static IResult WallpaperFile(WallpaperStore wallpaper, PagePictures pagePictures, ConfigStore cfg,
         HttpResponse res, string? v, string? page)
     {
+        void SetHeaders(long revision)
+        {
+            // Cache only the exact content requested. A replacement may have landed since the panel got its config.
+            res.Headers.CacheControl = v == revision.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                ? "private, max-age=31536000, immutable" : "no-store";
+            res.Headers.XContentTypeOptions = "nosniff";
+        }
+        if (page is null && wallpaper.OpenAvif() is { } avif)
+        {
+            SetHeaders(avif.Revision);
+            return Results.File(avif.Stream, "image/avif");
+        }
         var found = page is null ? wallpaper.Read()
             : cfg.Get().Pages.Any(p => p.Id == page) ? pagePictures.Read(page) : null;
-        if (found is null) return Results.NotFound();
-        // kept for good only when these very bytes are the revision asked for (the revision is their hash): an upload
-        // between the config and this request must not leave the new picture cached under the old revision's address
-        res.Headers.CacheControl = v == WallpaperStore.ContentRevision(found.Value.Bytes).ToString(System.Globalization.CultureInfo.InvariantCulture)
-            ? "private, max-age=31536000, immutable" : "no-store";
-        res.Headers.XContentTypeOptions = "nosniff";
+        if (found is null)
+        {
+            if (page is null && MotionPanel.AppliesTo(res.HttpContext.Request.Headers["X-PhoneBox-App"].ToString())
+                && v == MotionPanel.Revision.ToString(System.Globalization.CultureInfo.InvariantCulture))
+            {
+                // A missing tablet video must not make the client repeatedly retry an absent AVIF.
+                res.Headers.CacheControl = "no-store";
+                res.Headers.XContentTypeOptions = "nosniff";
+                return Results.File(MotionPanel.TransparentPixel, "image/gif");
+            }
+            return Results.NotFound();
+        }
+        SetHeaders(WallpaperStore.ContentRevision(found.Value.Bytes));
         return Results.File(found.Value.Bytes, found.Value.ContentType);
     }
 

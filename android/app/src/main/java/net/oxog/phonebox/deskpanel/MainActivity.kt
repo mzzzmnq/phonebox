@@ -69,6 +69,11 @@ import java.util.Locale
 class MainActivity : Activity(), SensorEventListener {
 
     private lateinit var web: WebView
+    private var videoLayer: PanelVideo? = null
+    // null means undecided: don't request the network wallpaper while the first frame is pending.
+    private var videoState: Boolean? = null
+    private var panelLoaded = false
+    private val panelTiming = PanelTiming()
     /** False when Android could not start its WebView (#385): the activity then only shows why. */
     private val hasWeb get() = ::web.isInitialized
     private val panelLanguageTag = Regex("auto|[a-z]{2}(-[A-Za-z]{2,4})?")
@@ -459,6 +464,7 @@ class MainActivity : Activity(), SensorEventListener {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        preferPanel60Hz()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         link = AgentLink(this)
         // once per process, not per activity, on a thread of its own: this activity's executor may be shut down before it runs
@@ -473,9 +479,19 @@ class MainActivity : Activity(), SensorEventListener {
         // while the agent can't be reached, the stream asks less and less often, up to every 30 s (#1035): each
         // attempt costs a connection, and the panel's own poll still notices the computer coming back
         stream = AgentStream(link, retryMaxMs = PANEL_STREAM_RETRY_MAX_MS) { event, data ->
+            val sample = if (event == "state") PanelTiming.receive(data) else null
             markHostAnswer()   // a beat on the live stream is proof of life too
             val js = "window.onAgentStream && window.onAgentStream(${JSONObject.quote(event)}, ${JSONObject.quote(data)})"
-            runOnUiThread { if (!destroyed) web.evaluateJavascript(js, null) }
+            val posted = if (sample != null) PanelTiming.micros() else 0L
+            runOnUiThread {
+                if (!destroyed) {
+                    if (sample == null) web.evaluateJavascript(js, null)
+                    else {
+                        val finished = sample.dispatched(posted)
+                        web.evaluateJavascript(js) { finished(it) }
+                    }
+                }
+            }
         }
 
         web = createPanelWebView() ?: run { showWebViewFailure(); return }
@@ -496,7 +512,7 @@ class MainActivity : Activity(), SensorEventListener {
             Log.e("PhoneBox", "WebView failed to start", e)
             return null
         }
-        panel.setBackgroundColor(0xFF000000.toInt())
+        panel.setBackgroundColor(android.graphics.Color.TRANSPARENT)
         with(panel.settings) {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -540,9 +556,16 @@ class MainActivity : Activity(), SensorEventListener {
 
             // Old WebView without document-start scripts: hand the bridge key to the main frame only (evaluateJavascript
             // never runs in iframes), and only when it shows the panel. Bridge calls before it arrives get nothing.
-            override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) = giveKey(view, url)
+            override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+                if (hasWeb && view === web) panelLoaded = false
+                giveKey(view, url)
+            }
             override fun onPageFinished(view: WebView, url: String?) {
                 if (storageMove != 0) moveStorageStep(view, url) else giveKey(view, url)
+                if (!destroyed && hasWeb && view === web && url?.startsWith("$PANEL_ORIGIN/assets/www/index.html") == true) {
+                    panelLoaded = true
+                    videoState?.let(::publishVideoState)
+                }
             }
 
             // The renderer process is gone (crashed or killed for memory): this WebView cannot be used again, and
@@ -566,6 +589,39 @@ class MainActivity : Activity(), SensorEventListener {
         return panel
     }
 
+    private fun publishVideoState(ready: Boolean) {
+        videoState = ready
+        if (!destroyed && panelLoaded && hasWeb) {
+            web.evaluateJavascript(
+                "window.__phoneBoxVideoReady=$ready; if(typeof window.phoneBoxVideoReady==='function') window.phoneBoxVideoReady($ready);",
+                null
+            )
+        }
+    }
+
+    private fun resumePanelVideo() {
+        try {
+            if (videoLayer == null) {
+                val file = getExternalFilesDir(null)?.let { java.io.File(it, "amiya.mp4") }
+                val root = web.parent as? ViewGroup
+                if (file == null || !file.isFile || file.length() == 0L || root == null) {
+                    publishVideoState(false)
+                    return
+                }
+                val layer = PanelVideo(this, file, ::publishVideoState)
+                videoLayer = layer
+                root.addView(layer, 0, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            }
+            if (videoState == false) videoState = null
+            videoLayer?.resumeVideo()
+        } catch (_: Exception) {
+            videoLayer?.dispose()
+            videoLayer?.let { (it.parent as? ViewGroup)?.removeView(it) }
+            videoLayer = null
+            publishVideoState(false)
+        }
+    }
+
     /** Says why there is no panel when Android cannot start its WebView at all (#385). */
     private fun showWebViewFailure() {
         setContentView(TextView(this).apply {
@@ -582,11 +638,15 @@ class MainActivity : Activity(), SensorEventListener {
      *  The page restores its own night screen from storage; immersive mode and the standby screen hold are re-applied. */
     private fun recoverPanelWebView(gone: WebView) {
         if (destroyed || isFinishing || isDestroyed || gone !== web) return // a late callback from an old view
-        (gone.parent as? ViewGroup)?.removeView(gone)
+        panelLoaded = false
+        val root = gone.parent as? ViewGroup
+        root?.removeView(gone)
         gone.destroy()
         val fresh = createPanelWebView() ?: run { showWebViewFailure(); return }
         web = fresh
-        setContentView(fresh)
+        // Preserve the separate decoder surface while rebuilding the renderer above it.
+        if (root != null) root.addView(fresh, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        else setContentView(fresh)
         hideSystemUi()
         standbyApplyKeepAwake()
         loadPanel()
@@ -898,6 +958,8 @@ class MainActivity : Activity(), SensorEventListener {
         // wake the agent started (standbyDismissKeyguard checks), never on a plain resume.
         standbyDismissKeyguard()
         web.onResume()
+        panelTiming.start()
+        resumePanelVideo()
         web.evaluateJavascript("window.onAppPause && window.onAppPause(false)", null) // the panel catches up at once
         link.searchesAutomatically = true // the automatic Wi-Fi search runs from here only, while the panel is on screen
         stream.start()
@@ -924,6 +986,8 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     override fun onPause() {
+        panelTiming.stop()
+        videoLayer?.pauseVideo()
         // The flash goes out with the pause, under the lock the bridge's setTorch checks `resumed` with, so a light
         // that raced the pause cannot outlast it; the panel's own off may not run once the WebView is paused.
         synchronized(torch) {
@@ -946,6 +1010,9 @@ class MainActivity : Activity(), SensorEventListener {
 
     override fun onDestroy() {
         destroyed = true
+        panelTiming.stop()
+        videoLayer?.dispose()
+        videoLayer = null
         resumed = false
         PhoneMediaMonitor.onChange = null
         standbyDestroyed = true
