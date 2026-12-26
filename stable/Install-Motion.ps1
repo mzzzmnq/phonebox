@@ -45,7 +45,7 @@ function Read-PhoneBoxApi([string]$Endpoint) {
     } finally { $response.Dispose() }
 }
 function Get-PhoneBoxProcess {
-    $found = @(Get-Process -Name PhoneBoxAgent -ErrorAction SilentlyContinue)
+    $found = @([Diagnostics.Process]::GetProcessesByName('PhoneBoxAgent'))
     if ($found.Count -gt 1) { throw 'Multiple PhoneBox Agents found. Close extra instances first.' }
     if ($found.Count) { return $found[0] }
 }
@@ -67,10 +67,198 @@ function Find-PhoneBoxShortcut {
     }
 }
 
+# A task name can outlive several different runs. Keep the scheduler's handle to
+# the individual run: stopping the registered task would stop *all* instances.
+function Get-PhoneBoxRegistration {
+    $registration = $taskFolder.GetTask($taskName)
+    $actions = $registration.Definition.Actions
+    if ($actions.Count -ne 1) { throw 'PhoneBox task changed.' }
+    $action = $actions.Item(1)
+    if (!$action.Path -or $action.Arguments -or
+        [Environment]::ExpandEnvironmentVariables($action.Path.Trim('"')) -ne $target) {
+        throw 'PhoneBox task action changed.'
+    }
+    return $registration
+}
+
+function Get-PhoneBoxRun([switch]$AllowPending) {
+    if (!$taskFolder) { return }
+    $registration = Get-PhoneBoxRegistration
+    $runs = $registration.GetInstances(0)
+    # Disabled/Ready with no runs is idle. A queued or inaccessible run is not.
+    $state = [int]$registration.State
+    if ($null -eq $runs) { throw 'Cannot inspect PhoneBox task instances.' }
+    if ($runs.Count -eq 0 -and ($state -in 1,3 -or ($AllowPending -and $state -in 2,4))) { return }
+    if ($runs.Count -ne 1 -or ($state -ne 4 -and !($AllowPending -and $state -eq 2))) {
+        throw 'Cannot identify a single running PhoneBox task. Use -BuildOnly.'
+    }
+    $run = $runs.Item(1)
+    if (!$run.InstanceGuid) { throw 'Missing PhoneBox task instance ID.' }
+    return $run
+}
+
+function Get-PhoneBoxProcessKey($Process) {
+    $created = $Process.StartTime
+    if (!$created) {
+        # An elevated task can hide Process.StartTime from a standard user.
+        $created = (Get-CimInstance Win32_Process -Filter "ProcessId=$($Process.Id)").CreationDate
+    }
+    if (!$created) { throw 'Cannot verify PhoneBox process creation time.' }
+    return "$($Process.Id)/$($created.ToUniversalTime().Ticks)"
+}
+
+function New-PhoneBoxInstance($Process, $Run) {
+    if ($viaTask -and !$Run.InstanceGuid) { throw 'No PhoneBox task launch receipt.' }
+    if (!$viaTask -and !$Process) { throw 'No PhoneBox process launch receipt.' }
+    $key = if ($Process) { Get-PhoneBoxProcessKey $Process }
+    return [pscustomobject]@{
+        Process = $Process; Key = $key; Run = $Run; RunId = $Run.InstanceGuid; StopRequested = $false
+    }
+}
+
+function Get-PhoneBoxInstanceProcess($Instance, [switch]$Starting) {
+    $pending = $Starting -and $Instance.RunId -and !$Instance.Key
+    $run = Get-PhoneBoxRun -AllowPending:$pending
+    if ($pending -and !$run) { return } # Run() may return before the task becomes visible.
+    if (!$Instance.Run -and $Instance.Process.HasExited) { throw 'PhoneBox process exited.' }
+    if ($run.InstanceGuid -ne $Instance.RunId) { throw 'PhoneBox task instance changed or exited.' }
+    $current = Get-PhoneBoxProcess
+    if (!$current) {
+        if ($Instance.Key) { throw 'PhoneBox process exited.' }
+        return # The scheduler has accepted this run but the process is not visible yet.
+    }
+    $key = Get-PhoneBoxProcessKey $current
+    if (($current.Path -and $current.Path -ne $target) -or ($Instance.Key -and $key -ne $Instance.Key)) {
+        throw 'Unexpected PhoneBox process. Refusing to stop another instance.'
+    }
+    if (!$Instance.Key) {
+        $Instance.Key = $key
+        $Instance.Process = $current
+    }
+    return $current
+}
+
+function Assert-PhoneBoxIdle([switch]$WaitForExit) {
+    # Scheduler state can lag the process exit. A missing process alone is insufficient.
+    $tries = if ($WaitForExit) { 50 } else { 1 }
+    for ($i = 0; $i -lt $tries; $i++) {
+        if ($i) { Start-Sleep -Milliseconds 200 }
+        if (Get-PhoneBoxProcess) { continue }
+        if (!$taskFolder) { return }
+        $registered = Get-PhoneBoxRegistration
+        $runs = $registered.GetInstances(0)
+        if ($null -ne $runs -and $runs.Count -eq 0 -and $registered.State -in 1,3) { return }
+    }
+    throw 'PhoneBox is still running or another instance appeared.'
+}
+
+function Stop-PhoneBoxAgent($Instance) {
+    if (!$Instance) { throw 'No PhoneBox instance to stop.' }
+    $null = Get-PhoneBoxInstanceProcess $Instance
+    $Instance.StopRequested = $true
+    if ($Instance.Run) { $Instance.Run.Stop() }
+    else { Stop-Process -InputObject $Instance.Process }
+    Assert-PhoneBoxIdle -WaitForExit
+}
+
+function Start-PhoneBoxAgent {
+    Assert-PhoneBoxIdle
+    if ($viaTask) {
+        $run = (Get-PhoneBoxRegistration).Run($null)
+        return New-PhoneBoxInstance $null $run
+    }
+    $process = Start-Process -FilePath $target -WorkingDirectory $dir -WindowStyle Hidden -PassThru
+    return New-PhoneBoxInstance $process $null
+}
+
+function Wait-PhoneBoxReady($Instance, [switch]$Motion) {
+    $deadline = [DateTime]::UtcNow.AddSeconds(40)
+    do {
+        Start-Sleep -Milliseconds 500
+        $current = Get-PhoneBoxInstanceProcess $Instance -Starting
+        if (!$current -or !(Test-PhoneBoxListener $current.Id)) { continue }
+        try {
+            $info = Read-PhoneBoxApi 'info'
+            if ($Motion) {
+                $update = Read-PhoneBoxApi 'update'
+                $panel = Read-PhoneBoxApi 'config'
+            }
+        } catch { continue }
+        if ($info.configPath -ne $config) { throw 'Unexpected PhoneBox profile.' }
+        if ($Motion -and !($info.version -eq '0.10.20' -and $update.pinned -eq $true -and
+            $update.auto -eq $false -and [string]$panel.config.wallpaperRev -eq '699299829804828391')) {
+            throw 'PhoneBox Motion failed the version, pinned update or wallpaper check.'
+        }
+        # The listener may have changed while the three HTTP requests were in flight.
+        $current = Get-PhoneBoxInstanceProcess $Instance
+        if ($current -and (Test-PhoneBoxListener $current.Id)) { return }
+    } while ([DateTime]::UtcNow -lt $deadline)
+    throw 'PhoneBox did not become ready in time.'
+}
+
+function Invoke-MotionSwitch {
+    $staged = $false
+    $swapped = $false
+    $new = $null
+    $originalHash = if ($exists) { (Get-FileHash -LiteralPath $target).Hash }
+    try {
+        [IO.File]::Copy($published.FullName, $stage)
+        $staged = $true
+        $motionHash = (Get-FileHash -LiteralPath $stage).Hash
+        if ($oldInstance) { Stop-PhoneBoxAgent $oldInstance }
+        if ($exists -and (Get-FileHash -LiteralPath $target).Hash -ne $originalHash) {
+            throw 'Original executable changed before replacement.'
+        }
+        Assert-PhoneBoxIdle
+        if ($exists) { [IO.File]::Replace($stage, $target, $previous) }
+        else { [IO.File]::Move($stage, $target) }
+        $swapped = $true
+        $new = Start-PhoneBoxAgent
+        Wait-PhoneBoxReady $new -Motion
+    } catch {
+        $failure = $_
+        if ($new) {
+            try { Stop-PhoneBoxAgent $new }
+            catch { Write-Warning "Could not stop the new instance: $($_.Exception.Message)" }
+        }
+        # A stop can fail after exiting; a start can fail after launching. Check
+        # independently, even if there was no launch receipt. Never adopt a PID here.
+        if ($swapped -or $oldInstance.StopRequested) {
+            try {
+                Assert-PhoneBoxIdle -WaitForExit
+                if ($swapped) {
+                    # A different installer may have taken over while we waited.
+                    if ($exists -and (Get-FileHash -LiteralPath $previous).Hash -ne $originalHash) {
+                        throw 'Backup executable changed during installation.'
+                    }
+                    if ((Get-FileHash -LiteralPath $target).Hash -ne $motionHash) {
+                        throw 'Target executable changed during installation.'
+                    }
+                    Assert-PhoneBoxIdle
+                    if ($exists) { [IO.File]::Replace($previous, $target, "$target.failed-$stamp.bak") }
+                    else { [IO.File]::Move($target, "$target.failed-$stamp.bak") }
+                }
+                if ($oldInstance.StopRequested) {
+                    if ((Get-FileHash -LiteralPath $target).Hash -ne $originalHash) {
+                        throw 'Cannot verify original executable for restart.'
+                    }
+                    $restored = Start-PhoneBoxAgent
+                    Wait-PhoneBoxReady $restored
+                }
+            } catch {
+                throw "Install failed: $($failure.Exception.Message) Rollback incomplete: $($_.Exception.Message) Check $target and $previous. Profile backup: $backup"
+            }
+        }
+        throw $failure
+    } finally {
+        try { if ($staged -and !$swapped) { [IO.File]::Delete($stage) } }
+        catch { Write-Warning "Could not remove staging file $stage. $($_.Exception.Message)" }
+    }
+}
+
 # The task can run elevated, hiding the process path and command line from a standard shell.
 $task = Get-ScheduledTask | Where-Object { $_.TaskPath -eq '\' -and $_.TaskName -eq $taskName }
 $viaTask = $task -and $task.State -eq 'Running'
-$old = Get-PhoneBoxProcess
 $target = $null
 if ($task) {
     $action = @($task.Actions)
@@ -78,6 +266,19 @@ if ($task) {
     $target = [Environment]::ExpandEnvironmentVariables($action[0].Execute.Trim('"'))
     if ($target -notlike '*\PhoneBoxAgent.exe') { throw 'Unexpected task executable. Use -BuildOnly.' }
 }
+# Save the original identities before staging anything. An elevated task may
+# be visible by name but not expose its running instance to this user.
+$taskFolder = $null
+if ($task) {
+    $scheduler = New-Object -ComObject Schedule.Service
+    $scheduler.Connect()
+    $taskFolder = $scheduler.GetFolder('\')
+}
+$oldRun = Get-PhoneBoxRun
+if ([bool]$oldRun -ne $viaTask) { throw 'PhoneBox task changed before backup.' }
+$old = Get-PhoneBoxProcess
+$oldInstance = if ($old) { New-PhoneBoxInstance $old $oldRun }
+
 if ($old) {
     $record = Get-CimInstance Win32_Process -Filter "ProcessId=$($old.Id)" -ErrorAction SilentlyContinue
     $running = $record.ExecutablePath
@@ -100,20 +301,6 @@ $exists = Test-Path -LiteralPath $target -PathType Leaf
 if (!$exists -and ($old -or $target -ne $default)) { throw "Cannot find existing Agent at $target" }
 if ($exists -and (Get-Item -LiteralPath $target).VersionInfo.ProductName -ne 'PhoneBox') { throw "Unrecognized program at $target" }
 
-function Stop-PhoneBoxAgent($Process) {
-    if ($viaTask) { Stop-ScheduledTask -TaskName $taskName -TaskPath '\' }
-    elseif ($Process -and !$Process.HasExited) { Stop-Process -InputObject $Process }
-    for ($i = 0; $i -lt 50; $i++) {
-        if (!(Get-PhoneBoxProcess) -and (!$viaTask -or (Get-ScheduledTask -TaskName $taskName -TaskPath '\').State -ne 'Running')) { return }
-        Start-Sleep -Milliseconds 200
-    }
-    throw 'PhoneBox did not stop. No files will be replaced while it is running.'
-}
-function Start-PhoneBoxAgent {
-    if ($viaTask) { Start-ScheduledTask -TaskName $taskName -TaskPath '\' }
-    else { Start-Process -FilePath $target -WorkingDirectory $dir -WindowStyle Hidden -PassThru }
-}
-
 # Keep private files in the user's own profile. Stage on the same volume for an atomic executable swap.
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
 $backup = Join-Path $profileDir "before-motion-$stamp"
@@ -130,49 +317,6 @@ if ($exists) {
     Set-Content -LiteralPath (Join-Path $backup 'previous.txt') -Value $previous -Encoding UTF8
     Write-Host "Previous binary will be kept at $previous"
 }
-$swapped = $false
-$started = $false
-$new = $null
-try {
-    [IO.File]::Copy($published.FullName, $stage)
-    if ($old) { Stop-PhoneBoxAgent $old }
-    if (Get-PhoneBoxProcess) { throw 'Agent changed during backup.' }
-    if ($exists) { [IO.File]::Replace($stage, $target, $previous) }
-    else { [IO.File]::Move($stage, $target) }
-    $swapped = $true
-    $new = Start-PhoneBoxAgent
-    $started = $true
-    $ready = $false
-    $deadline = [DateTime]::UtcNow.AddSeconds(40)
-    do {
-        Start-Sleep -Milliseconds 500
-        if ($new -and $new.HasExited) { break }
-        $current = Get-PhoneBoxProcess
-        if (!$current -or !(Test-PhoneBoxListener $current.Id)) { continue }
-        if (($new -and $current.Id -ne $new.Id) -or ($current.Path -and $current.Path -ne $target)) { throw 'Unexpected Agent process.' }
-        try {
-            $info = Read-PhoneBoxApi 'info'
-            $update = Read-PhoneBoxApi 'update'
-            $panel = Read-PhoneBoxApi 'config'
-        } catch { continue }
-        $ready = $info.version -eq '0.10.20' -and $info.configPath -eq $config -and
-            $update.pinned -eq $true -and $update.auto -eq $false -and
-            [string]$panel.config.wallpaperRev -eq '699299829804828391'
-        break
-    } while ([DateTime]::UtcNow -lt $deadline)
-    if (!$ready) { throw 'PhoneBox Motion failed the local profile, pinned update or wallpaper check.' }
-    Write-Host "PhoneBox Motion is running: $target"
-    Write-Host "Settings and pairing: $settings"
-} catch {
-    $failure = $_
-    Write-Warning "Installation failed. Restoring the previous state. Profile backup: $backup"
-    if ($started) { Stop-PhoneBoxAgent $new }
-    if ($swapped) {
-        if ($exists) { [IO.File]::Replace($previous, $target, "$target.failed-$stamp.bak") }
-        else { [IO.File]::Move($target, "$target.failed-$stamp.bak") }
-    }
-    if ($old -and !(Get-PhoneBoxProcess)) { Start-PhoneBoxAgent | Out-Null }
-    throw $failure
-} finally {
-    if ([IO.File]::Exists($stage)) { [IO.File]::Delete($stage) }
-}
+Invoke-MotionSwitch
+Write-Host "PhoneBox Motion is running: $target"
+Write-Host "Settings and pairing: $settings"
